@@ -14,14 +14,19 @@ from flask import Flask, jsonify, render_template, request
 from .db import (
     CoverageExceededError,
     ConfigError,
+    append_log_batch,
     build_snapshot,
     connect,
     delete_instance,
+    delete_log_batch,
     init_db,
+    replace_gateway,
+    reset_recon,
     submit_instance,
     upsert_config,
 )
 from .evaluation import HistogramError
+from .reconcile import ReconError
 
 
 def create_app(db_path: str | None = None) -> Flask:
@@ -91,6 +96,47 @@ def create_app(db_path: str | None = None) -> Flask:
                 snapshot = delete_instance(conn, instance_id)
         except LookupError as exc:
             return jsonify({"error": str(exc)}), 404
+        return jsonify(snapshot)
+
+    # ----------------------------- 重试核查 ----------------------------- #
+
+    @app.post("/api/recon/gateway")
+    def api_recon_gateway():
+        body = request.get_json(silent=True)
+        try:
+            with db() as conn:
+                snapshot = replace_gateway(conn, body)
+        except ReconError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(snapshot)
+
+    @app.post("/api/recon/logs")
+    def api_recon_logs():
+        body = request.get_json(silent=True)
+        try:
+            with db() as conn:
+                snapshot, inserted, duplicates = append_log_batch(conn, body)
+        except ReconError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(
+            {"snapshot": snapshot, "inserted": inserted, "duplicates": duplicates}
+        )
+
+    @app.delete("/api/recon/logs/<instance_id>")
+    def api_recon_delete_batch(instance_id: str):
+        try:
+            with db() as conn:
+                snapshot = delete_log_batch(conn, instance_id)
+        except ReconError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        return jsonify(snapshot)
+
+    @app.post("/api/recon/reset")
+    def api_recon_reset():
+        with db() as conn:
+            snapshot = reset_recon(conn)
         return jsonify(snapshot)
 
     @app.errorhandler(500)

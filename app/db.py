@@ -23,6 +23,15 @@ from .evaluation import (
     parse_histogram,
     validate_submission,
 )
+from .reconcile import (
+    GatewayAttempt,
+    LogRecord,
+    ReconError,
+    parse_gateway_payload,
+    parse_log_payload,
+    reconcile,
+    serialize_recon,
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS config (
@@ -42,6 +51,24 @@ CREATE TABLE IF NOT EXISTS instances (
     end_bounds TEXT NOT NULL,
     end_counts TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- 网关完结清单：一行 = 某请求的一次尝试，主键天然按 (请求, 尝试) 去重。
+CREATE TABLE IF NOT EXISTS recon_gateway (
+    request_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL CHECK (attempt_no > 0),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (request_id, attempt_no)
+);
+
+-- 按实例补贴的重试日志：相同四元组重传只算一次（主键冲突即忽略）。
+CREATE TABLE IF NOT EXISTS recon_logs (
+    instance_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL CHECK (attempt_no > 0),
+    counted INTEGER NOT NULL CHECK (counted IN (0, 1)),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (instance_id, request_id, attempt_no, counted)
 );
 """
 
@@ -161,6 +188,7 @@ def build_snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
             "decision": evaluation.decision,
             "decision_reason": evaluation.decision_reason,
         },
+        "recon": _build_recon(conn),
     }
 
 
@@ -322,4 +350,94 @@ def delete_instance(conn: sqlite3.Connection, instance_id: str) -> dict[str, Any
         )
         if cur.rowcount == 0:
             raise LookupError(f"实例 {instance_id} 不存在")
+    return build_snapshot(conn)
+
+
+# --------------------------------------------------------------------------- #
+# 重试核查：网关完结清单 + 按实例补贴日志，所有写操作同样走 IMMEDIATE 事务，
+# 保证快照里的待核/超计汇总与已落库记录同源。
+# --------------------------------------------------------------------------- #
+
+
+def _load_gateway(conn: sqlite3.Connection) -> list[GatewayAttempt]:
+    rows = conn.execute(
+        "SELECT request_id, attempt_no FROM recon_gateway "
+        "ORDER BY rowid"
+    ).fetchall()
+    return [GatewayAttempt(row["request_id"], row["attempt_no"]) for row in rows]
+
+
+def _load_logs(conn: sqlite3.Connection) -> list[LogRecord]:
+    rows = conn.execute(
+        "SELECT instance_id, request_id, attempt_no, counted "
+        "FROM recon_logs ORDER BY rowid"
+    ).fetchall()
+    return [
+        LogRecord(
+            row["instance_id"], row["request_id"], row["attempt_no"], bool(row["counted"])
+        )
+        for row in rows
+    ]
+
+
+def _build_recon(conn: sqlite3.Connection) -> dict[str, Any]:
+    return serialize_recon(reconcile(_load_gateway(conn), _load_logs(conn)))
+
+
+def replace_gateway(conn: sqlite3.Connection, payload: Any) -> dict[str, Any]:
+    """整表替换网关完结清单（同条重传在解析层去重）。"""
+    entries = parse_gateway_payload(payload)
+    with immediate_tx(conn):
+        conn.execute("DELETE FROM recon_gateway")
+        conn.executemany(
+            "INSERT INTO recon_gateway (request_id, attempt_no) VALUES (?, ?)",
+            [(e.request_id, e.attempt_no) for e in entries],
+        )
+    return build_snapshot(conn)
+
+
+def append_log_batch(conn: sqlite3.Connection, payload: Any) -> tuple[dict[str, Any], int, int]:
+    """为某实例追加一批补贴日志。
+
+    相同四元组走 INSERT OR IGNORE，重传只算一次。返回
+    ``(快照, 实际新增条数, 去重忽略条数)``。
+    """
+    instance_id, records = parse_log_payload(payload)
+    with immediate_tx(conn):
+        inserted = 0
+        for rec in records:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO recon_logs "
+                "(instance_id, request_id, attempt_no, counted) VALUES (?, ?, ?, ?)",
+                (
+                    rec.instance_id,
+                    rec.request_id,
+                    rec.attempt_no,
+                    1 if rec.counted else 0,
+                ),
+            )
+            inserted += cur.rowcount
+        snapshot = build_snapshot(conn)
+    ignored_duplicates = len(records) - inserted
+    return snapshot, inserted, ignored_duplicates
+
+
+def delete_log_batch(conn: sqlite3.Connection, instance_id: str) -> dict[str, Any]:
+    """删除某实例的整批补贴日志（实例不存在则 404）。"""
+    if not isinstance(instance_id, str) or not instance_id.strip():
+        raise ReconError("instance_id 必须是非空字符串")
+    with immediate_tx(conn):
+        cur = conn.execute(
+            "DELETE FROM recon_logs WHERE instance_id = ?", (instance_id.strip(),)
+        )
+        if cur.rowcount == 0:
+            raise LookupError(f"实例 {instance_id} 没有补贴日志")
+    return build_snapshot(conn)
+
+
+def reset_recon(conn: sqlite3.Connection) -> dict[str, Any]:
+    """清空重试核查的全部数据（自测/复位用），不动直方图与窗口参数。"""
+    with immediate_tx(conn):
+        conn.execute("DELETE FROM recon_gateway")
+        conn.execute("DELETE FROM recon_logs")
     return build_snapshot(conn)

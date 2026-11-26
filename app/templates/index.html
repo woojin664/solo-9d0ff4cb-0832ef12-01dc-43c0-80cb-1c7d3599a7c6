@@ -58,6 +58,17 @@
     details { margin-top: 6px; }
     summary { cursor: pointer; font-size: 12px; color: var(--blue); }
     code { background: var(--chip); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+    .recon-wrap { max-width: 1080px; margin: 0 auto 32px; padding: 0 20px; }
+    .recon-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 900px) { .recon-grid { grid-template-columns: 1fr; } }
+    .recon-grid textarea { min-height: 150px; }
+    .tag.pending { background: #fef3c7; color: var(--amber); }
+    .tag.ok { background: #dcfce7; color: var(--green); }
+    .tag.conflict { background: #fee2e2; color: var(--red); }
+    .tag.missing { background: #ffedd5; color: #c2410c; }
+    .tag.consistent { background: #e0f2fe; color: #0369a1; }
+    .tag.ignored { background: #f1f5f9; color: var(--muted); }
+    h3 { color: var(--text); }
   </style>
 </head>
 <body>
@@ -121,6 +132,75 @@
     </div>
   </section>
 </main>
+
+<section class="recon-wrap">
+  <div class="card">
+    <h2>3. 重试核查（排查网关重试导致的重复入桶）</h2>
+    <p class="hint" style="margin-top:0">
+      先贴窗口内的<b>网关完结清单</b>（每行 <code>请求号, 尝试号</code>，每个请求列出全部尝试号，整体替换）；
+      再<b>按实例分批补贴日志</b>（每行 <code>请求号, 尝试号, 入桶(true/false)</code>）。
+      只核对清单里的请求及其尝试；相同记录重传只算一次。尝试缺记录、或同一次尝试的实例/入桶状态对不上，
+      该请求列为待核；记录齐全且一致后统计多算次数与超计总数。后到冲突会把请求打回待核并自动扣减超计。
+    </p>
+    <div class="recon-grid">
+      <div>
+        <label>网关完结清单（每行：请求号, 尝试号；覆盖窗口内全部完结请求的全部尝试）</label>
+        <textarea id="gw-list" placeholder="req-001, 1&#10;req-001, 2&#10;req-002, 1&#10;req-003, 1&#10;req-003, 2"></textarea>
+        <button onclick="saveGateway()">贴入清单（整体替换）</button>
+        <div id="gw-msg" class="msg"></div>
+      </div>
+      <div>
+        <label>实例 ID</label>
+        <input id="recon-inst" placeholder="例如 gateway-i-07">
+        <label>该实例补贴日志（每行：请求号, 尝试号, 是否计入本窗口直方图 true/false）</label>
+        <textarea id="recon-logs" placeholder="req-001, 1, true&#10;req-001, 2, true&#10;req-002, 1, false"></textarea>
+        <button onclick="appendLogs()">按实例补贴日志</button>
+        <div id="recon-msg" class="msg"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>核查结果</h2>
+    <div class="kpis" style="grid-template-columns: repeat(5, 1fr)">
+      <div class="kpi"><div class="v" id="rc-gw-req">-</div><div class="k">清单请求数</div></div>
+      <div class="kpi"><div class="v" id="rc-gw-att">-</div><div class="k">清单尝试数</div></div>
+      <div class="kpi"><div class="v" id="rc-pending">-</div><div class="k">待核请求</div></div>
+      <div class="kpi"><div class="v" id="rc-over-req">-</div><div class="k">重复入桶请求</div></div>
+      <div class="kpi"><div class="v" id="rc-total">-</div><div class="k">超计总数</div></div>
+    </div>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">网关完结清单（<span id="rc-gw-count">0</span> 个请求）</h3>
+    <table>
+      <thead><tr><th>请求号</th><th>全部尝试号</th></tr></thead>
+      <tbody id="rc-gateway"><tr><td colspan="2" class="muted">尚未贴入清单。</td></tr></tbody>
+    </table>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">逐请求核查</h3>
+    <table>
+      <thead><tr>
+        <th>请求号</th><th>状态/原因</th><th>逐尝试核对（实例 · 入桶）</th>
+        <th>入桶尝试（实例）</th><th>多算次数</th>
+      </tr></thead>
+      <tbody id="rc-requests"><tr><td colspan="5" class="muted">暂无数据。</td></tr></tbody>
+    </table>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">已补贴日志（按实例分批）</h3>
+    <table>
+      <thead><tr><th>实例</th><th>条数</th><th>记录（请求号 · 尝试号 · 入桶）</th><th></th></tr></thead>
+      <tbody id="rc-batches"><tr><td colspan="4" class="muted">暂无补贴日志。</td></tr></tbody>
+    </table>
+
+    <h3 style="font-size:14px;margin:16px 0 8px">清单外忽略记录（<span id="rc-ignored-count">0</span> 条，不参与核查）</h3>
+    <table>
+      <thead><tr><th>实例</th><th>请求号</th><th>尝试号</th><th>入桶</th></tr></thead>
+      <tbody id="rc-ignored"><tr><td colspan="4" class="muted">无。</td></tr></tbody>
+    </table>
+
+    <button class="ghost" onclick="resetRecon()">清空重试核查数据（自测/复位）</button>
+    <div id="rc-msg" class="msg"></div>
+  </div>
+</section>
 
 <script>
 function showMsg(id, text, ok) {
@@ -197,6 +277,158 @@ async function removeInstance(id) {
   render(snap);
 }
 
+// ----------------------------- 重试核查 -----------------------------
+
+function parseGatewayText(text) {
+  const entries = [];
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    const parts = t.split(/[,，\s]+/).filter(Boolean);
+    if (parts.length !== 2) throw new Error("无法解析行：" + t + "（应为“请求号, 尝试号”）");
+    const attempt = Number(parts[1]);
+    if (!Number.isInteger(attempt) || attempt <= 0) throw new Error("尝试号必须是正整数：" + t);
+    entries.push({ request_id: parts[0], attempt_no: attempt });
+  }
+  if (!entries.length) throw new Error("清单至少需要一行");
+  return entries;
+}
+
+function parseReconLogsText(text) {
+  const records = [];
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    const parts = t.split(/[,，\s]+/).filter(Boolean);
+    if (parts.length !== 3) throw new Error("无法解析行：" + t + "（应为“请求号, 尝试号, true/false”）");
+    const attempt = Number(parts[1]);
+    if (!Number.isInteger(attempt) || attempt <= 0) throw new Error("尝试号必须是正整数：" + t);
+    const flag = parts[2].toLowerCase();
+    if (flag !== "true" && flag !== "false") throw new Error("入桶标记必须是 true 或 false：" + t);
+    records.push({ request_id: parts[0], attempt_no: attempt, counted: flag === "true" });
+  }
+  if (!records.length) throw new Error("本批日志至少需要一行");
+  return records;
+}
+
+async function saveGateway() {
+  clearMsg("gw-msg");
+  try {
+    const snap = await api("POST", "/api/recon/gateway", { entries: parseGatewayText(
+      document.getElementById("gw-list").value) });
+    showMsg("gw-msg", "网关完结清单已整体替换。", true);
+    render(snap);
+  } catch (e) { showMsg("gw-msg", e.message, false); }
+}
+
+async function appendLogs() {
+  clearMsg("recon-msg");
+  try {
+    const body = {
+      instance_id: document.getElementById("recon-inst").value,
+      records: parseReconLogsText(document.getElementById("recon-logs").value),
+    };
+    const data = await api("POST", "/api/recon/logs", body);
+    showMsg("recon-msg",
+      `日志已补贴：新增 ${data.inserted} 条，相同记录重传去重 ${data.duplicates} 条。`, true);
+    render(data.snapshot);
+  } catch (e) { showMsg("recon-msg", e.message, false); }
+}
+
+async function removeLogBatch(id) {
+  if (!confirm("确认删除实例 " + id + " 的全部补贴日志？")) return;
+  try {
+    const snap = await api("DELETE", "/api/recon/logs/" + encodeURIComponent(id));
+    render(snap);
+  } catch (e) { showMsg("rc-msg", e.message, false); }
+}
+
+async function resetRecon() {
+  if (!confirm("确认清空重试核查的全部清单与日志？直方图与窗口参数不受影响。")) return;
+  const snap = await api("POST", "/api/recon/reset");
+  showMsg("rc-msg", "重试核查数据已清空。", true);
+  render(snap);
+}
+
+const ATTEMPT_STATE_TEXT = { consistent: "一致", missing: "缺失", conflict: "冲突" };
+
+function renderRecon(recon) {
+  const sum = recon.summary;
+  document.getElementById("rc-gw-req").textContent = sum.gateway_requests;
+  document.getElementById("rc-gw-att").textContent = sum.gateway_attempts;
+  document.getElementById("rc-pending").textContent = sum.pending_requests.length;
+  document.getElementById("rc-over-req").textContent = sum.overcount_requests.length;
+  document.getElementById("rc-total").textContent = sum.total_overcount;
+
+  document.getElementById("rc-gw-count").textContent = recon.gateway.length;
+  const gwRows = document.getElementById("rc-gateway");
+  gwRows.innerHTML = recon.gateway.length
+    ? recon.gateway.map(g => `<tr><td><b>${escapeHtml(g.request_id)}</b></td>
+        <td>${g.attempts.map(a => `<code>${a}</code>`).join(" ")}</td></tr>`).join("")
+    : '<tr><td colspan="2" class="muted">尚未贴入清单。</td></tr>';
+
+  const reqRows = document.getElementById("rc-requests");
+  reqRows.innerHTML = recon.requests.length
+    ? recon.requests.map(rq => {
+        const statusTag = rq.status === "pending"
+          ? '<span class="tag pending">待核</span>'
+          : '<span class="tag ok">已核清</span>';
+        const reasons = rq.reasons.length
+          ? `<div class="muted">${rq.reasons.map(escapeHtml).join("<br>")}</div>` : "";
+        const attempts = rq.attempts.map(a => {
+          const detail = a.state === "missing"
+            ? '<span class="muted">缺记录</span>'
+            : a.records.map(rec =>
+                `${escapeHtml(rec.instance_id)} · ${rec.counted ? "计入本窗口" : "未计入"}`
+              ).join("<br>");
+          return `<div style="margin-bottom:4px">尝试 <code>${a.attempt_no}</code>
+            <span class="tag ${a.state}">${ATTEMPT_STATE_TEXT[a.state]}</span><div>${detail}</div></div>`;
+        }).join("");
+        const counted = rq.counted_attempts.length
+          ? rq.counted_attempts.map(c =>
+              `尝试 ${c.attempt_no}（${escapeHtml(c.instance_id)}）`).join("<br>")
+          : '<span class="muted">无</span>';
+        const instLine = rq.instances.length
+          ? `<div class="muted">实例：${rq.instances.map(escapeHtml).join("、")}</div>`
+          : "";
+        const overcountCell = rq.status === "pending"
+          ? "—"
+          : `<b>${rq.overcount}</b>${instLine}`;
+        return `<tr>
+          <td><b>${escapeHtml(rq.request_id)}</b></td>
+          <td>${statusTag}${reasons}</td>
+          <td>${attempts}</td>
+          <td>${counted}</td>
+          <td>${overcountCell}</td>
+        </tr>`;
+      }).join("")
+    : '<tr><td colspan="5" class="muted">暂无数据。</td></tr>';
+
+  const batchRows = document.getElementById("rc-batches");
+  batchRows.innerHTML = recon.batches.length
+    ? recon.batches.map(b => `<tr>
+        <td><b>${escapeHtml(b.instance_id)}</b></td>
+        <td>${b.record_count}</td>
+        <td>${b.records.map(r =>
+          `${escapeHtml(r.request_id)} · 尝试${r.attempt_no} · ` +
+          `<span class="tag ${r.counted ? "consistent" : "ignored"}">${r.counted ? "计入" : "未计入"}</span>`
+        ).join("<br>")}</td>
+        <td><button class="ghost" style="margin:0" onclick="removeLogBatch('${
+          escapeHtml(b.instance_id).replace(/'/g, "\\'")}')">删本批</button></td>
+      </tr>`).join("")
+    : '<tr><td colspan="4" class="muted">暂无补贴日志。</td></tr>';
+
+  document.getElementById("rc-ignored-count").textContent = recon.ignored.length;
+  const igRows = document.getElementById("rc-ignored");
+  igRows.innerHTML = recon.ignored.length
+    ? recon.ignored.map(r => `<tr>
+        <td>${escapeHtml(r.instance_id)}</td><td>${escapeHtml(r.request_id)}</td>
+        <td>${r.attempt_no}</td>
+        <td><span class="tag ${r.counted ? "consistent" : "ignored"}">${r.counted ? "计入" : "未计入"}</span></td>
+      </tr>`).join("")
+    : '<tr><td colspan="4" class="muted">无。</td></tr>';
+}
+
 const DECISION_TEXT = { pass: "达标", fail: "未达标", inconclusive: "待确认", no_data: "等待数据" };
 
 function render(snap) {
@@ -217,9 +449,8 @@ function render(snap) {
   document.getElementById("inst-count").textContent = snap.instances.length;
   if (!snap.instances.length) {
     rows.innerHTML = '<tr><td colspan="6" class="muted">暂无样本。</td></tr>';
-    return;
-  }
-  rows.innerHTML = snap.instances.map(it => {
+  } else {
+    rows.innerHTML = snap.instances.map(it => {
     const status = it.valid
       ? '<span class="tag good">有效</span>'
       : '<span class="tag invalid">不计覆盖</span>';
@@ -239,7 +470,9 @@ function render(snap) {
       <td><button class="ghost" style="margin:0" onclick="removeInstance('${
         escapeHtml(it.instance_id).replace(/'/g, "\\'")}')">删除</button></td>
     </tr>`;
-  }).join("");
+    }).join("");
+  }
+  renderRecon(snap.recon);
 }
 
 function escapeHtml(s) {
